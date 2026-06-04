@@ -1,38 +1,45 @@
-from typing import List
+from langchain_core.documents import Document
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from .loader import Document
+def chunk_documents(documents: list, chunk_size: int = 1000, chunk_overlap: int = 200) -> list:
+    """
+    Splits a list of Document objects into smaller overlapping chunks.
+    
+    chunk_size: maximum characters per chunk
+    chunk_overlap: how many characters overlap between consecutive chunks
+    """
+
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        separators=["\n\n", "\n", ". ", " ", ""]
+    )
+
+    chunks = splitter.split_documents(documents)
+
+    print(f"Original pages: {len(documents)}")
+    print(f"Total chunks created: {len(chunks)}")
+    print(f"Average chunk size: {sum(len(c.page_content) for c in chunks) // len(chunks)} characters")
+
+    return chunks
 
 
-class Chunker:
-    def __init__(self, chunk_size: int = 500, overlap: int = 100):
-        self.chunk_size = chunk_size
-        self.overlap = overlap
+# Test the chunker when this file is run directly
+if __name__ == "__main__":
+    from ingestion.loader import load_documents
 
-    def chunk_text(self, text: str) -> List[str]:
-        words = text.split()
-        if len(words) <= self.chunk_size:
-            return [text.strip()]
+    # Load the documents first
+    docs = load_documents("data")
 
-        chunks: List[str] = []
-        start = 0
-        while start < len(words):
-            end = min(start + self.chunk_size, len(words))
-            chunk = " ".join(words[start:end]).strip()
-            if chunk:
-                chunks.append(chunk)
-            start += self.chunk_size - self.overlap
-            if start < 0:
-                start = 0
+    # Then chunk them
+    chunks = chunk_documents(docs)
 
-        return chunks
+    # Preview the first chunk
+    print("\n--- First chunk preview ---")
+    print(chunks[0].page_content)
+    print("\n--- Chunk metadata ---")
+    print(chunks[0].metadata)
 
-    def chunk_document(self, document: Document) -> List[Document]:
-        chunks = self.chunk_text(document.text)
-        return [
-            Document(
-                doc_id=f"{document.id}-{index}",
-                text=chunk,
-                metadata={**document.metadata, "chunk_index": str(index)},
-            )
-            for index, chunk in enumerate(chunks)
-        ]
+    # Preview the second chunk to see the overlap
+    print("\n--- Second chunk preview (notice overlap with first) ---")
+    print(chunks[1].page_content[:200])

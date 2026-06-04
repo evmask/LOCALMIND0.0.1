@@ -1,40 +1,39 @@
-from pathlib import Path
-from typing import Dict, List, Optional
+import os
+from langchain_community.document_loaders import PyMuPDFLoader
+
+def load_documents(data_folder: str) -> list:
+    """
+    Reads all PDF files from the data folder and returns
+    them as a list of LangChain Document objects.
+    """
+    documents = []
+
+    # Loop through every file in the data folder
+    for filename in os.listdir(data_folder):
+
+        # Only process PDF files
+        if filename.endswith(".pdf"):
+            file_path = os.path.join(data_folder, filename)
+            print(f"Loading: {filename}")
+
+            # PyMuPDFLoader extracts text from each page
+            loader = PyMuPDFLoader(file_path)
+            docs = loader.load()
+
+            documents.extend(docs)
+            print(f"  → {len(docs)} pages loaded")
+
+    print(f"\nTotal pages loaded: {len(documents)}")
+    return documents
 
 
-class Document:
-    def __init__(self, doc_id: str, text: str, metadata: Optional[Dict[str, str]] = None):
-        self.id = doc_id
-        self.text = text
-        self.metadata = metadata or {}
+# Test the loader when this file is run directly
+if __name__ == "__main__":
+    docs = load_documents("data")
 
-    def to_dict(self) -> Dict[str, object]:
-        return {
-            "id": self.id,
-            "text": self.text,
-            "metadata": self.metadata,
-        }
-
-
-class Loader:
-    def __init__(self, source_dir: str):
-        self.source_dir = Path(source_dir)
-
-    def load(self) -> List[Document]:
-        documents: List[Document] = []
-
-        if not self.source_dir.exists():
-            return documents
-
-        for path in sorted(self.source_dir.rglob("*.txt")):
-            if path.is_file():
-                text = path.read_text(encoding="utf-8")
-                documents.append(
-                    Document(
-                        doc_id=str(path.relative_to(self.source_dir)),
-                        text=text,
-                        metadata={"source": str(path)},
-                    )
-                )
-
-        return documents
+    # Show a preview of the first page
+    if docs:
+        print("\n--- First page preview ---")
+        print(docs[0].page_content[:500])
+        print("\n--- Metadata ---")
+        print(docs[0].metadata)
