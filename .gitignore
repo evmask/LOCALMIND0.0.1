@@ -30,3 +30,4 @@ wheels/
 *~
 .DS_Store
 data/
+evaluation_*.csv
