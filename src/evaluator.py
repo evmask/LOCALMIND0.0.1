@@ -27,12 +27,12 @@ def score_faithfulness(question: str, context: str, answer: str) -> dict:
     that is actually present in the retrieved context.
     Score of 1.0 = answer is fully grounded in context, no hallucination
     Score of 0.0 = answer contains information not found in context
-    
+
     Why this matters: A RAG system that ignores its retrieved context and
     answers from its own training data is dangerous — it produces confident
     answers that have nothing to do with your document.
     """
-    prompt = f"""You are an expert evaluator assessing whether an AI answer 
+    prompt = f"""You are an expert evaluator assessing whether an AI answer
 is faithful to the provided context.
 
 QUESTION: {question}
@@ -58,9 +58,8 @@ Score guide:
 0.0 = Answer is completely unrelated to the context"""
 
     response = judge_llm.invoke([HumanMessage(content=prompt)])
-    
+
     try:
-        # Extract JSON from the response
         result = json.loads(response.content.strip())
         return result
     except json.JSONDecodeError:
@@ -73,13 +72,13 @@ def score_relevance(question: str, answer: str) -> dict:
     the question that was asked.
     Score of 1.0 = answer directly and completely addresses the question
     Score of 0.0 = answer is completely off-topic
-    
+
     Why this matters: A retriever might pull technically related chunks
     that don't actually help answer the specific question asked. This
     metric catches cases where the system retrieves and summarises
     the wrong information.
     """
-    prompt = f"""You are an expert evaluator assessing whether an AI answer 
+    prompt = f"""You are an expert evaluator assessing whether an AI answer
 is relevant to the question asked.
 
 QUESTION: {question}
@@ -101,7 +100,7 @@ Score guide:
 0.0 = Answer is completely off-topic"""
 
     response = judge_llm.invoke([HumanMessage(content=prompt)])
-    
+
     try:
         result = json.loads(response.content.strip())
         return result
@@ -113,20 +112,31 @@ def evaluate_rag_pipeline(test_questions: list) -> list:
     """
     Runs the full RAG pipeline on a list of test questions,
     scores each answer, and returns the results.
-    
+
     Why we pass test_questions as a list: This makes the evaluator
     reusable — you can pass different test sets without changing
-    the evaluation logic. You could test 5 questions today and
-    50 questions next week using the same function.
+    the evaluation logic.
     """
     print("Loading RAG chain for evaluation...")
     rag_chain = build_rag_chain()
-    
-    # Also load the retriever directly so we can capture the context
-    # that was used to generate each answer — needed for faithfulness scoring
+
+    # Import here to avoid circular imports at module level
     from retrieval.embedder import load_vector_store
+    from retrieval.retriever import retrieve_with_expansion
+
+    # Load vector store with same k as the main chain
     vector_store = load_vector_store("chroma_db")
-    retriever = vector_store.as_retriever(search_kwargs={"k": 4})
+    retriever = vector_store.as_retriever(search_kwargs={"k": 8})
+
+    # Separate LLM instance for query expansion inside the evaluator
+    # This ensures the evaluator uses the same expanded retrieval
+    # strategy as the main chain — so the faithfulness judge sees
+    # exactly the same context the answer was generated from
+    llm_for_expansion = ChatGroq(
+        model="meta-llama/llama-4-scout-17b-16e-instruct",
+        api_key=os.getenv("GROQ_API_KEY"),
+        temperature=0.1
+    )
 
     results = []
 
@@ -140,10 +150,11 @@ def evaluate_rag_pipeline(test_questions: list) -> list:
         print("Getting RAG answer...")
         answer = rag_chain.invoke(question)
 
-        # Step 2: Get the context that was retrieved for this question
-        # We retrieve again separately so we have the raw context text
-        # for the faithfulness evaluator to inspect
-        docs = retriever.invoke(question)
+        # Step 2: Get context using the same expanded retrieval as the chain
+        # This is the critical fix — the faithfulness judge now sees exactly
+        # the same context the LLM saw when generating the answer
+        print("Retrieving expanded context for evaluation...")
+        docs = retrieve_with_expansion(question, retriever, llm_for_expansion)
         context = "\n\n".join([
             f"[Page {doc.metadata.get('page', 'unknown')}]: {doc.page_content}"
             for doc in docs
@@ -175,9 +186,11 @@ def evaluate_rag_pipeline(test_questions: list) -> list:
 
         results.append(result)
 
-        # Print live scores so you can watch evaluation progress
-        print(f"\nFaithfulness: {faithfulness['score']} — {faithfulness['reasoning']}")
-        print(f"Relevance:    {relevance['score']} — {relevance['reasoning']}")
+        # Print live scores
+        print(f"\nFaithfulness: {faithfulness['score']} — "
+              f"{faithfulness['reasoning']}")
+        print(f"Relevance:    {relevance['score']} — "
+              f"{relevance['reasoning']}")
         print(f"Overall:      {overall}")
 
     return results
@@ -186,19 +199,15 @@ def evaluate_rag_pipeline(test_questions: list) -> list:
 def save_results_to_csv(results: list, output_file: str = "evaluation_results.csv"):
     """
     Saves evaluation results to a CSV file.
-    
+
     Why CSV: CSV files are human readable, open in Excel, and can be
-    version controlled in Git. They give you a permanent record of
-    your system's performance over time — so you can see whether
-    changes you make to the pipeline actually improve answer quality.
-    
-    Why save to the project root: Makes it easy to find and open.
-    It's also excluded from Git via .gitignore since results change
-    every run and don't need version control.
+    tracked over time to measure whether pipeline improvements actually
+    raise scores. Each run produces a timestamped file so you never
+    overwrite previous results.
     """
     fieldnames = [
         "question",
-        "answer", 
+        "answer",
         "faithfulness_score",
         "faithfulness_reasoning",
         "relevance_score",
@@ -217,19 +226,25 @@ def save_results_to_csv(results: list, output_file: str = "evaluation_results.cs
 def print_summary(results: list):
     """
     Prints a clean summary of evaluation results.
-    
+
     Why a summary function: When running 10+ evaluations you don't
     want to scroll through raw output. A summary gives you the key
-    numbers at a glance — average scores and which questions the
-    system struggled with most.
+    numbers at a glance and highlights which questions scored lowest
+    so you know where to focus improvement efforts.
     """
     print("\n" + "="*50)
     print("EVALUATION SUMMARY")
     print("="*50)
 
-    avg_faithfulness = sum(r["faithfulness_score"] for r in results) / len(results)
-    avg_relevance = sum(r["relevance_score"] for r in results) / len(results)
-    avg_overall = sum(r["overall_score"] for r in results) / len(results)
+    avg_faithfulness = sum(
+        r["faithfulness_score"] for r in results
+    ) / len(results)
+    avg_relevance = sum(
+        r["relevance_score"] for r in results
+    ) / len(results)
+    avg_overall = sum(
+        r["overall_score"] for r in results
+    ) / len(results)
 
     print(f"Questions evaluated: {len(results)}")
     print(f"Average faithfulness: {avg_faithfulness:.3f}")
@@ -245,12 +260,11 @@ def print_summary(results: list):
 
 
 # ── Test questions ──────────────────────────────────────────────────────────
-# These are your evaluation test set — 5 questions covering different
-# aspects of Gardner's book. A good test set covers:
+# These 5 questions form your evaluation test set covering:
 # - Direct factual questions (Q1, Q2)
-# - Conceptual questions (Q3)
-# - Questions the system might struggle with (Q4)
-# - Broad synthesis questions (Q5)
+# - Methodology questions (Q3)
+# - Conceptual relationship questions (Q4)
+# - Comparative theory questions (Q5)
 TEST_QUESTIONS = [
     "What are the eight types of intelligence identified by Gardner?",
     "How does Gardner define musical intelligence?",
@@ -267,7 +281,7 @@ if __name__ == "__main__":
     # Run evaluation
     results = evaluate_rag_pipeline(TEST_QUESTIONS)
 
-    # Save to CSV
+    # Save to timestamped CSV
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"evaluation_{timestamp}.csv"
     save_results_to_csv(results, filename)
