@@ -15,23 +15,13 @@ def expand_query(question: str, llm) -> list:
     """
     Generates multiple phrasings of the same question to improve retrieval.
 
-    Why this is needed: Gardner's book uses academic language from 1983.
-    User questions use everyday modern language. These two vocabularies
+    Why this is needed: Documents use technical or academic language.
+    User questions use everyday language. These two vocabularies
     produce different vectors even when asking about the same concept.
-
-    Example:
-    User asks: "What are the eight types of intelligence?"
-    Book says: "seven relatively autonomous intellectual competences"
-
-    These phrases mean the same thing but produce different vectors.
     Query expansion bridges this gap by generating multiple phrasings
     that collectively cover both vocabularies.
-
-    Where it fits in the pipeline:
-    User question → expand_query() → 4 search queries → ChromaDB
-    → combined unique chunks → LLM → answer
     """
-    prompt = f"""Generate 3 different search queries that would help find 
+    prompt = f"""Generate 3 different search queries that would help find
 information to answer this question. Use different vocabulary in each.
 Return only the 3 queries, one per line, no numbering or labels.
 
@@ -39,8 +29,8 @@ Question: {question}"""
 
     response = llm.invoke([HumanMessage(content=prompt)])
     queries = [q.strip() for q in response.content.strip().split('\n') if q.strip()]
-    queries.append(question)  # Always include the original question
-    return queries[:4]  # Cap at 4 to control API usage
+    queries.append(question)
+    return queries[:4]
 
 
 # ── Helper: Multi-query retrieval ───────────────────────────────────────────
@@ -50,10 +40,8 @@ def retrieve_with_expansion(question: str, retriever, llm) -> list:
     then combines and deduplicates the results.
 
     Why deduplication matters: Different query phrasings often retrieve
-    the same chunks. Without deduplication you'd send duplicate context
+    the same chunks. Without deduplication you send duplicate context
     to the LLM which wastes tokens and confuses the answer.
-
-    Returns a list of unique Document objects.
     """
     queries = expand_query(question, llm)
     print(f"  Expanded to {len(queries)} queries:")
@@ -66,7 +54,6 @@ def retrieve_with_expansion(question: str, retriever, llm) -> list:
     for query in queries:
         docs = retriever.invoke(query)
         for doc in docs:
-            # Use first 100 chars as a fingerprint to detect duplicates
             fingerprint = doc.page_content[:100]
             if fingerprint not in seen_contents:
                 seen_contents.add(fingerprint)
@@ -86,13 +73,20 @@ def build_rag_chain(persist_directory: str = "chroma_db"):
     4. Deduplicates the chunks
     5. Passes combined context + question to the LLM
     6. Returns a grounded answer
+
+    Prompt improvements in this version:
+    - Document-agnostic: no hardcoded book titles
+    - Direct answers without preamble phrases
+    - Handles current events questions by naming specific
+      authoritative sources relevant to the exact topic
+      rather than giving generic suggestions
     """
 
     vector_store = load_vector_store(persist_directory)
 
     retriever = vector_store.as_retriever(
         search_type="similarity",
-        search_kwargs={"k": 8}  # Increased from 4 to 8 for better coverage
+        search_kwargs={"k": 8}
     )
 
     llm = ChatGroq(
@@ -101,19 +95,27 @@ def build_rag_chain(persist_directory: str = "chroma_db"):
         temperature=0.1
     )
 
-    # Updated prompt — handles partial information gracefully
-    # instead of refusing to answer when context is imperfect
     prompt = ChatPromptTemplate.from_template("""
-You are an intelligent assistant answering questions about Howard Gardner's
-book 'Frames of Mind: The Theory of Multiple Intelligences'.
+You are a precise and helpful research assistant.
+Answer the question using ONLY the information in the context below.
 
-Use the context provided below to answer the question as completely as possible.
-If the context contains partial information, use what is available and clearly
-indicate what aspects you found vs what may need further research.
-If the context contains NO relevant information at all, say so briefly and
-suggest what chapter or topic might contain the answer.
-
-Always cite page numbers when referencing specific content.
+Rules:
+- Answer directly and concisely without preamble phrases like
+  "According to the documents", "Based on the context provided",
+  or "The document states". Just answer the question.
+- Where relevant, cite page numbers inline naturally like (p.12).
+- If the question asks about current events, recent developments,
+  or anything that may have changed after the document's publication
+  date, clearly state what the document covers and what period it
+  reflects, then name specific authoritative organisations, reports,
+  databases, or websites that are directly relevant to the exact
+  topic — not generic suggestions. For example, for African data
+  protection name the specific national data protection authorities,
+  for AI regulation name the specific regulatory bodies, for health
+  data name the specific health agencies.
+- If the context contains no relevant information at all, say so
+  in one sentence and name the most relevant authoritative source
+  for that specific topic.
 
 Context:
 {context}
@@ -131,21 +133,12 @@ Answer:""")
 
     def expanded_retrieval(question: str) -> str:
         """
-        This function replaces the simple retriever in the chain.
-        Instead of one search it does multi-query search and
-        returns the combined formatted context string.
-
-        Why a wrapper function: LangChain's pipe operator expects
-        each step to accept and return specific types. Wrapping
-        retrieve_with_expansion in a plain function makes it
-        compatible with the chain's pipe syntax.
+        Runs multi-query expansion and returns the combined
+        formatted context string for the prompt.
         """
         docs = retrieve_with_expansion(question, retriever, llm)
         return format_docs(docs)
 
-    # Build the chain
-    # Note: expanded_retrieval replaces the simple retriever | format_docs
-    # that we had before. Everything else stays the same.
     rag_chain = (
         {"context": expanded_retrieval, "question": RunnablePassthrough()}
         | prompt

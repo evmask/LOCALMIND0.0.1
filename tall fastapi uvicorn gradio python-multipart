@@ -1,0 +1,9 @@
+[33m6622bbd[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m phase 4 complete - evaluation pipeline optimised, overall score 0.820
+[33mce811f0[m phase 4 complete - LLM evaluation pipeline working, baseline scores recorded
+[33m1dce6b3[m phase 3 complete - RAG agent with document and web search working
+[33m1a3d0e2[m phase 2 complete - RAG pipeline working end to end
+[33madd74af[m phase 2 embedder working - 1725 chunks in ChromaDB
+[33m1999eba[m phase 2 loader and chunker working - 1725 chunks from howard gardner
+[33m8d6df2e[m phase 2 packages installed
+[33m543d639[m phase 1 complete - Groq LLM verified working
+[33m93b2293[m initial project structure
