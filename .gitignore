@@ -31,3 +31,33 @@ wheels/
 .DS_Store
 data/
 evaluation_*.csv
+# Vector database — rebuilt from documents at runtime
+chroma_db/
+
+# Uploaded documents — too large for Git
+data/
+
+# Evaluation results — generated outputs
+evaluation_*.csv
+
+# Virtual environment
+.venv/
+
+# Secrets
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# VS Code
+.vscode/
+
+# Model files
+*.gguf
+*.bin
